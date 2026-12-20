@@ -176,6 +176,8 @@ module Trial =
       | Ok  (value, msgs) -> Warn (value,msgs)
       | Bad        msgs  -> Fail        msgs
 
+    /// Turns a success with warning messages into a failure carrying the same messages.
+    /// Successes without messages and failures are returned unchanged.
     let inline failOnWarnings result =
       match result with
       | Warn (_,msgs) -> Bad msgs
@@ -183,34 +185,46 @@ module Trial =
 
     /// Builder type for error handling computation expressions.
     type TrialBuilder() = 
+        /// Represents an empty success, used for branches that produce no value.
         member __.Zero() = ok()
+        /// Binds a Result to the next step, propagating failures and merging messages.
         member __.Bind(m, f) = bind f m
+        /// Produces a success carrying the given value.
         member __.Return(x) = ok x
+        /// Returns the given Result unchanged.
         member __.ReturnFrom(x) = x
+        /// Sequences two computations, where the second runs only if the first succeeds.
         member __.Combine (a, b) = bind b a
+        /// Delays evaluation of a computation until it is run.
         member __.Delay f = f
+        /// Runs a delayed computation.
         member __.Run f = f ()
+        /// Runs a computation and passes any exception to the handler.
         member __.TryWith (body, handler) =
             try
                 body()
             with
             | e -> handler e
+        /// Runs a computation and then runs the compensation, even if it throws.
         member __.TryFinally (body, compensation) =
             try
                 body()
             finally
                 compensation()
+        /// Runs a computation with a disposable resource and disposes it afterwards.
         member x.Using(d:#IDisposable, body) =
             let result = fun () -> body d
             x.TryFinally (result, fun () ->
                 match d with
                 | null -> ()
                 | d -> d.Dispose())
+        /// Repeats a computation while the guard holds, stopping at the first failure.
         member x.While (guard, body) =
             if not <| guard () then
                 x.Zero()
             else
                 bind (fun () -> x.While(guard, body)) (body())
+        /// Runs a computation for each item of a sequence, stopping at the first failure.
         member x.For(s:seq<_>, body) =
             x.Using(s.GetEnumerator(), fun enum ->
                 x.While(enum.MoveNext,
@@ -222,6 +236,7 @@ module Trial =
 /// Represents the result of an async computation
 [<NoComparison;NoEquality>]
 type AsyncResult<'a, 'b> = 
+    /// Wraps an asynchronous computation that produces a Result.
     | AR of Async<Result<'a, 'b>>
 
 /// Useful functions for combining error handling computations with async computations.
@@ -248,17 +263,22 @@ module AsyncExtensions =
 module AsyncTrial = 
     /// Builder type for error handling in async computation expressions.
     type AsyncTrialBuilder() = 
+        /// Produces an asynchronous success carrying the given value.
         member __.Return value : AsyncResult<'a, 'b> = 
             value
             |> ok
             |> Async.singleton
             |> AR
         
+        /// Returns the given asynchronous Result unchanged.
         member __.ReturnFrom(asyncResult : AsyncResult<'a, 'b>) = asyncResult
+        /// Represents an empty asynchronous success, used for branches that produce no value.
         member this.Zero() : AsyncResult<unit, 'b> = this.Return()
+        /// Delays evaluation of an asynchronous computation until it is run.
         member __.Delay(generator : unit -> AsyncResult<'a, 'b>) : AsyncResult<'a, 'b> = 
             async.Delay(generator >> Async.ofAsyncResult) |> AR
         
+        /// Binds an AsyncResult to the next step, propagating failures and merging messages.
         member __.Bind(asyncResult : AsyncResult<'a, 'c>, binder : 'a -> AsyncResult<'b, 'c>) : AsyncResult<'b, 'c> = 
             let fSuccess (value, msgs) = 
                 value |> (binder
@@ -275,24 +295,29 @@ module AsyncTrial =
             |> Async.bind (either fSuccess fFailure)
             |> AR
         
+        /// Binds a synchronous Result to the next asynchronous step.
         member this.Bind(result : Result<'a, 'c>, binder : 'a -> AsyncResult<'b, 'c>) : AsyncResult<'b, 'c> = 
             this.Bind(result
                       |> Async.singleton
                       |> AR, binder)
         
+        /// Binds an asynchronous computation to the next step, wrapping its value in a success.
         member __.Bind(async : Async<'a>, binder : 'a -> AsyncResult<'b, 'c>) : AsyncResult<'b, 'c> = 
             async
             |> Async.bind (binder >> Async.ofAsyncResult)
             |> AR
         
+        /// Runs an asynchronous computation and passes any exception to the handler.
         member __.TryWith(asyncResult : AsyncResult<'a, 'b>, catchHandler : exn -> AsyncResult<'a, 'b>) : AsyncResult<'a, 'b> = 
             async.TryWith(asyncResult |> Async.ofAsyncResult, (catchHandler >> Async.ofAsyncResult)) |> AR
+        /// Runs an asynchronous computation and then runs the compensation, even if it throws.
         member __.TryFinally(asyncResult : AsyncResult<'a, 'b>, compensation : unit -> unit) : AsyncResult<'a, 'b> = 
             async.TryFinally(asyncResult |> Async.ofAsyncResult, compensation) |> AR
+        /// Runs an asynchronous computation with a disposable resource and disposes it afterwards.
         member __.Using(resource : 'T when 'T :> System.IDisposable, binder : 'T -> AsyncResult<'a, 'b>) : AsyncResult<'a, 'b> = 
             async.Using(resource, (binder >> Async.ofAsyncResult)) |> AR
     
-    // Wraps async computations in an error handling computation expression.
+    /// Wraps async computations in an error handling computation expression.
     let asyncTrial = AsyncTrialBuilder()
 
 namespace Chessie.ErrorHandling.CSharp
